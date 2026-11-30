@@ -49,6 +49,8 @@ class Store:
               id INTEGER PRIMARY KEY CHECK(id=1), thumbprint TEXT NOT NULL,
               expires TEXT NOT NULL, status TEXT NOT NULL, time TEXT NOT NULL);
             ''')
+            if 'report_before_print' not in {r[1] for r in db.execute('PRAGMA table_info(auto_split_batches)')}:
+                db.execute('ALTER TABLE auto_split_batches ADD COLUMN report_before_print INTEGER NOT NULL DEFAULT 0')
         path.chmod(0o600)
 
     @contextmanager
@@ -84,3 +86,4 @@ class Store:
     @staticmethod
     def event(db, entity, action, detail=''):
         db.execute('INSERT INTO events(at,entity,action,detail) VALUES(?,?,?,?)', (now(), entity, action, detail))
+
