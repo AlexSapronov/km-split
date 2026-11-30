@@ -23,6 +23,7 @@ from km_split.clients import Gateway, RemoteError
 from km_split.service import Service
 from km_split.codes import GS, parse, with_quantity
 from km_split.labels import render_labels
+from km_split.auto_workflow import advance_before_print
 
 ROOT = Path(__file__).resolve().parent
 
@@ -75,6 +76,7 @@ class InternalSplit(Body):
     request_id: UUID
     code: str = Field(min_length=1, max_length=1024)
     parts: list[StrictInt] = Field(min_length=1, max_length=32)
+    report_before_print: bool = False
 
 
 class InternalSplitConfirm(Body):
@@ -153,10 +155,11 @@ def create_app(settings=None, gateway_factory=Gateway):
         expected = json.loads(row['expected_codes'] or '[]')
         return {
             'id': row['id'], 'state': row['state'], 'error': row['error'],
+            'report_before_print': bool(row['report_before_print']),
             'parts': json.loads(row['parts']), 'operation_ids': json.loads(row['operation_ids']),
             'expected_codes': [{'cis': item['cis'], 'quantity': item['quantity'], 'role': item['role']}
                                for item in expected],
-            'labels_url': '/api/internal/splits/' + row['id'] + '/labels.pdf' if expected else None,
+            'labels_url': '/api/internal/splits/' + row['id'] + '/labels.pdf' if expected and (not row['report_before_print'] or row['state'] in ('ready_to_rescan','done')) else None,
         }
 
     async def refresh_batch(batch_id):
@@ -165,6 +168,8 @@ def create_app(settings=None, gateway_factory=Gateway):
             raise ValueError('Задание разделения не найдено')
         if row['state'] in ('failed', 'done', 'creating'):
             return batch_payload(row)
+        if row['report_before_print']:
+            return batch_payload(await advance_before_print(store,service,row,update_batch))
         operation_ids = json.loads(row['operation_ids'])
         report_job_ids = json.loads(row['report_job_ids'])
         if row['state'] in ('ordering', 'ready_to_rescan'):
@@ -218,7 +223,7 @@ def create_app(settings=None, gateway_factory=Gateway):
         while True:
             try:
                 async with write_lock:
-                    for batch in store.all("SELECT id FROM auto_split_batches WHERE state IN ('ordering','ready_to_rescan','reporting')"):
+                    for batch in store.all("SELECT id FROM auto_split_batches WHERE state IN ('ordering','ready_to_rescan','reporting','introducing')"):
                         try:
                             await refresh_batch(batch['id'])
                         except Exception:
@@ -341,7 +346,7 @@ def create_app(settings=None, gateway_factory=Gateway):
         code = parse(body.code)
         if any(type(q) is not int or q < 1 or q > 99999999 for q in body.parts):
             raise HTTPException(422, 'Количество каждой части должно быть положительным целым числом')
-        fingerprint = hashlib.sha256(json.dumps([code.full, body.parts], ensure_ascii=False,
+        fingerprint = hashlib.sha256(json.dumps([code.full, body.parts] + ([True] if body.report_before_print else []), ensure_ascii=False,
                                                 separators=(',', ':')).encode()).hexdigest()
         existing = store.one('SELECT * FROM auto_split_batches WHERE request_id=?', (str(body.request_id),))
         if existing and existing['fingerprint'] != fingerprint:
@@ -352,7 +357,7 @@ def create_app(settings=None, gateway_factory=Gateway):
             batch_id = existing['id']
             operation_ids = json.loads(existing['operation_ids'])
         else:
-            pending = store.one("SELECT id FROM auto_split_batches WHERE source_cis=? AND state IN ('creating','ordering','ready_to_rescan','reporting')", (code.cis,))
+            pending = store.one("SELECT id FROM auto_split_batches WHERE source_cis=? AND state IN ('creating','ordering','ready_to_rescan','reporting','introducing')", (code.cis,))
             if pending:
                 raise HTTPException(409, 'Для исходного КМ уже выполняется автоматическое разделение')
             info = await service.gateway.info(code.full)
@@ -362,10 +367,10 @@ def create_app(settings=None, gateway_factory=Gateway):
             from km_split.db import now
             with store.transaction() as db:
                 db.execute('''INSERT INTO auto_split_batches
-                    (id,request_id,fingerprint,source_cis,source_code,parts,state,created,updated)
-                    VALUES (?,?,?,?,?,?, 'creating',?,?)''',
+                    (id,request_id,fingerprint,source_cis,source_code,parts,state,created,updated,report_before_print)
+                    VALUES (?,?,?,?,?,?, 'creating',?,?,?)''',
                     (batch_id, str(body.request_id), fingerprint, code.cis, code.full,
-                     json.dumps(body.parts), now(), now()))
+                     json.dumps(body.parts), now(), now(), int(body.report_before_print)))
             operation_ids = []
         try:
             for index in range(len(operation_ids), len(body.parts)):
@@ -394,6 +399,8 @@ def create_app(settings=None, gateway_factory=Gateway):
         if result['state'] not in ('ready_to_rescan', 'reporting', 'done'):
             raise HTTPException(409, 'Этикетки ещё не готовы')
         row = store.one('SELECT * FROM auto_split_batches WHERE id=?', (str(batch_id),))
+        if row['report_before_print'] and row['state'] not in ('ready_to_rescan','done'):
+            raise HTTPException(409, 'Ожидайте ввода КМ в оборот')
         entries = json.loads(row['expected_codes'])
         pdf = render_labels(entries, settings.mode == 'demo')
         return Response(pdf, media_type='application/pdf',
@@ -404,7 +411,7 @@ def create_app(settings=None, gateway_factory=Gateway):
     async def confirm_internal_split(batch_id: UUID, body: InternalSplitConfirm, request: Request):
         require_internal(request)
         current = await refresh_batch(str(batch_id))
-        if current['state'] in ('reporting', 'done'):
+        if current['state'] == 'done' or (current['state'] == 'reporting' and not current['report_before_print']):
             return current
         if current['state'] != 'ready_to_rescan':
             raise HTTPException(409, 'Разделение ещё не готово к подтверждению этикеток')
@@ -413,6 +420,9 @@ def create_app(settings=None, gateway_factory=Gateway):
         expected_cis = [item['cis'] for item in expected]
         if len(body.scanned_cis) != len(set(body.scanned_cis)) or set(body.scanned_cis) != set(expected_cis):
             raise HTTPException(409, 'Повторно отсканируйте все этикетки: исходный КМ с новым количеством и каждый новый КМ')
+        if row['report_before_print']:
+            update_batch(str(batch_id),state='done',error=None)
+            return await refresh_batch(str(batch_id))
         jobs = await service.prepare_reports(json.loads(row['operation_ids']), True)
         update_batch(str(batch_id), report_job_ids=[job['id'] for job in jobs], state='reporting', error=None)
         return await refresh_batch(str(batch_id))

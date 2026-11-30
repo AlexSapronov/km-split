@@ -192,6 +192,10 @@ class Gateway:
     async def info(self, raw, inn=None):
         code = parse(raw)
         if self.settings.mode == 'demo':
+            issued = self.store.one('SELECT quantity,inn,pn,state FROM operations WHERE substr(new_code,1,38)=?',(code.cis,))
+            if issued:
+                return dict(cis=code.cis,full=code.full,gtin=code.gtin,inn=issued['inn'],pn=issued['pn'],
+                            quantity=issued['quantity'],status='INTRODUCED' if issued['state']=='done' else 'EMITTED')
             # Simulate the registry from persisted successful reports, not transient memory.
             done = self.store.one("SELECT COALESCE(SUM(quantity),0) n FROM operations WHERE source=? AND state='done'", (code.cis,))['n']
             return dict(cis=code.cis, full=code.full, gtin=code.gtin, inn='7700000000',
@@ -222,8 +226,8 @@ class Gateway:
             quantity = ci.get('quantityInPack')
             if isinstance(quantity, str) and quantity.isascii() and quantity.isdigit():
                 quantity = int(quantity)
-            if type(quantity) is not int or not 2 <= quantity <= 99999999:
-                raise ValueError('Нет достоверного целого количества больше 1 в ЧЗ')
+            if type(quantity) is not int or not 1 <= quantity <= 99999999:
+                raise ValueError('Нет достоверного положительного целого количества в ЧЗ')
             pn = ci.get('model')
             if not pn:
                 products = await self.request('POST', org['true_api_url'] + '/api/v4/true-api/product/info',
@@ -297,3 +301,4 @@ class Gateway:
             headers=headers, body=body.encode('utf-8') if body is not None else None,
             params={'omsId': org['oms_id'], **(params or {})},
             mutating=body is not None or path == '/api/v3/codes')
+
