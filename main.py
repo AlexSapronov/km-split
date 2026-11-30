@@ -9,6 +9,8 @@ import secrets
 import tempfile
 import time
 from pathlib import Path
+from contextlib import asynccontextmanager
+import logging
 from uuid import UUID, uuid4, uuid5
 from typing import Literal
 from fastapi import FastAPI, Request, HTTPException
@@ -103,7 +105,19 @@ def create_app(settings=None, gateway_factory=Gateway):
     marker.write_text(settings.mode)
     store = Store(settings.data / 'split.sqlite3')
     service = Service(settings, store, gateway_factory(settings, store))
-    app = FastAPI(title='Разделение КМ', docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(advance_operations())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app = FastAPI(title='Разделение КМ', docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.service = service
     write_lock = asyncio.Lock()
 
@@ -162,15 +176,18 @@ def create_app(settings=None, gateway_factory=Gateway):
                         op = await service.poll_order(op_id)
                     operations.append(op)
             except Exception as exc:
-                update_batch(batch_id, state='failed', error=str(exc)[:1000])
+                update_batch(batch_id, error=str(exc)[:1000])
                 return batch_payload(store.one('SELECT * FROM auto_split_batches WHERE id=?', (batch_id,)))
+            if any(op['state'] in ('order_rejected','order_unknown','codes_unknown') for op in operations):
+                update_batch(batch_id, state='failed', error='Заказ КМ требует разбора ответственным')
             if operations and all(op['state'] == 'ready' for op in operations):
                 source = parse(row['source_code'])
                 source_row = store.one('SELECT baseline FROM sources WHERE cis=?', (row['source_cis'],))
                 if not source_row:
                     update_batch(batch_id, state='failed', error='Не найден исходный КМ в журнале разделений')
                 else:
-                    remainder = source_row['baseline'] - sum(json.loads(row['parts']))
+                    completed = store.one("SELECT COALESCE(SUM(quantity),0) quantity FROM operations WHERE source=? AND state='done'", (row['source_cis'],))
+                    remainder = source_row['baseline'] - completed['quantity'] - sum(json.loads(row['parts']))
                     if remainder < 1:
                         update_batch(batch_id, state='failed', error='После разделения должен остаться положительный остаток')
                     else:
@@ -197,18 +214,39 @@ def create_app(settings=None, gateway_factory=Gateway):
                 update_batch(batch_id, state='failed', error=detail or 'DIVISIONMARK не подтверждён')
         return batch_payload(store.one('SELECT * FROM auto_split_batches WHERE id=?', (batch_id,)))
 
+    async def advance_operations():
+        while True:
+            try:
+                async with write_lock:
+                    for batch in store.all("SELECT id FROM auto_split_batches WHERE state IN ('ordering','ready_to_rescan','reporting')"):
+                        try:
+                            await refresh_batch(batch['id'])
+                        except Exception:
+                            logging.exception('Automatic split status update failed: %s', batch['id'])
+                    internal = {op_id for batch in store.all('SELECT operation_ids FROM auto_split_batches')
+                                for op_id in json.loads(batch['operation_ids'])}
+                    for op in store.all("SELECT id FROM operations WHERE state='order_pending'"):
+                        if op['id'] not in internal:
+                            await service.poll_order(op['id'])
+                    for job in store.all("SELECT id FROM jobs WHERE kind='report' AND state='accepted'"):
+                        await service.poll_report(job['id'])
+            except Exception:
+                logging.exception('Signer workflow update failed')
+            await asyncio.sleep(3)
+
     @app.middleware('http')
     async def protect(request: Request, call_next):
         if request.url.path == '/health':
             return JSONResponse({'status': 'ok'})
         service_api = request.url.path.startswith(('/api/internal/', '/api/signer/'))
-        if service_api and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if service_api:
             # These routes use independent bearer-token authentication; they are not browser actions.
             length = request.headers.get('content-length', '0')
             maximum = 1500000 if request.url.path == '/api/signer/result' else 200000
             if not length.isdigit() or int(length) > maximum:
                 return JSONResponse({'detail': 'Слишком большой запрос'}, status_code=413)
-            response = await call_next(request)
+            async with write_lock:
+                response = await call_next(request)
         elif request.method not in ('GET', 'HEAD', 'OPTIONS'):
             if request.headers.get('X-Requested-With') != 'km-split':
                 return JSONResponse({'detail': 'Обновите страницу приложения'}, status_code=403)
@@ -257,7 +295,13 @@ def create_app(settings=None, gateway_factory=Gateway):
             raise HTTPException(409, 'Настройте SPLIT_SIGNER_THUMBPRINT')
         with store.transaction() as db:
             db.execute('DELETE FROM signer_leases WHERE expires<?', (time.time(),))
-            row = db.execute("SELECT j.* FROM jobs j WHERE j.state='prepared' AND NOT EXISTS (SELECT 1 FROM signer_leases l WHERE l.job_id=j.id) ORDER BY j.created LIMIT 1").fetchone()
+            row = db.execute("""SELECT j.* FROM jobs j WHERE j.state='prepared'
+                AND NOT EXISTS (SELECT 1 FROM signer_leases l WHERE l.job_id=j.id)
+                AND NOT EXISTS (
+                    SELECT 1 FROM auto_split_batches b,json_each(b.operation_ids) internal_op
+                    WHERE b.state='failed' AND (internal_op.value=j.target OR EXISTS (
+                        SELECT 1 FROM report_items ri WHERE ri.job_id=j.id AND ri.operation_id=internal_op.value)))
+                ORDER BY j.created LIMIT 1""").fetchone()
             if row is None:
                 return Response(status_code=204)
             job = service.job_view(row['id'])
@@ -308,6 +352,9 @@ def create_app(settings=None, gateway_factory=Gateway):
             batch_id = existing['id']
             operation_ids = json.loads(existing['operation_ids'])
         else:
+            pending = store.one("SELECT id FROM auto_split_batches WHERE source_cis=? AND state IN ('creating','ordering','ready_to_rescan','reporting')", (code.cis,))
+            if pending:
+                raise HTTPException(409, 'Для исходного КМ уже выполняется автоматическое разделение')
             info = await service.gateway.info(code.full)
             if info['status'] != 'INTRODUCED' or sum(body.parts) >= info['quantity']:
                 raise HTTPException(409, 'Разделение возможно только для КМ в обороте с положительным остатком')
@@ -461,6 +508,8 @@ def create_app(settings=None, gateway_factory=Gateway):
 
     @app.post('/api/jobs/{job_id}/submit')
     async def submit(job_id: UUID, body: Signature):
+        if settings.mode != 'demo':
+            raise HTTPException(409, 'Подпись выполняется автоматически Windows-подписантом')
         return await service.submit(str(job_id), body.signature)
 
     @app.post('/api/jobs/{job_id}/cancel')
@@ -511,3 +560,4 @@ def create_app(settings=None, gateway_factory=Gateway):
 
     app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
     return app
+

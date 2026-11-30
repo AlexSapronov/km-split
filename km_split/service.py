@@ -42,7 +42,7 @@ class Service:
 
     async def scan(self, raw):
         if self.settings.mode == 'live' and not self.settings.organizations:
-            raise ValueError('Сначала добавьте вашу организацию в «Настройки» и подключите ЧЗ по ЭЦП')
+            raise ValueError('Сначала добавьте вашу организацию в «Настройки» и подключите Windows-подписант')
         info = await self.gateway.info(raw)
         with self.store.transaction() as db:
             available = self._available(db, info)
@@ -352,12 +352,18 @@ class Service:
             tokens = self.store.all('SELECT kind,updated FROM tokens WHERE inn=?', (org['inn'],))
             organizations.append({'inn': org['inn'], 'name': org['name'], 'tokens': tokens})
         condition = "o.state IN ('done','cancelled')" if history else "o.state NOT IN ('done','cancelled')"
+        condition += ' AND o.id NOT IN (SELECT value FROM auto_split_batches,json_each(operation_ids))'
         operations = self.store.all('SELECT o.*,s.gtin FROM operations o JOIN sources s ON s.cis=o.source WHERE ' + condition + ' ORDER BY o.created DESC LIMIT 500')
         operations = [{**op, 'pn': display_pn(op['pn'])} for op in operations]
         jobs = self.store.all("""
             SELECT j.id,j.kind,j.inn,j.target,j.state,j.remote_id,j.error,j.created
             FROM jobs j
             WHERE j.state NOT IN ('done','cancelled')
+              AND j.id NOT IN (
+                SELECT internal_job.id FROM jobs internal_job
+                LEFT JOIN report_items internal_ri ON internal_ri.job_id=internal_job.id
+                WHERE internal_job.target IN (SELECT value FROM auto_split_batches,json_each(operation_ids))
+                   OR internal_ri.operation_id IN (SELECT value FROM auto_split_batches,json_each(operation_ids)))
               AND NOT (
                 j.kind='report' AND j.state='rejected'
                 AND EXISTS (SELECT 1 FROM report_items ri WHERE ri.job_id=j.id)
@@ -373,3 +379,4 @@ class Service:
         return {'mode': self.settings.mode, 'file_signing_enabled': self.settings.file_signing_enabled,
                 'organizations': organizations, 'operations': operations, 'jobs': jobs,
                 'demo_code': '0104640638345218215DEMO000000000000000\u001d93dGVz\u001d30100' if self.settings.mode == 'demo' else None}
+
