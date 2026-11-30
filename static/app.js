@@ -3,11 +3,11 @@ const $ = id => document.getElementById(id);
 window.GisTheme?.bind($('theme-btn'));
 let state, history = false, scanned = null, currentJob = null, busy = false;
 const labels = {
-  awaiting_signature: ['Подписать заказ', 'warning'], order_sending: ['Отправка заказа', 'warning'],
+  awaiting_signature: ['Ожидает подписанта', 'warning'], order_sending: ['Отправка заказа', 'warning'],
   order_unknown: ['Результат заказа неизвестен', 'error'], order_rejected: ['Заказ отклонён', 'error'],
   order_pending: ['КМ готовится в СУЗ', 'neutral'], codes_fetching: ['Получение КМ · при зависании нужен разбор', 'warning'],
   codes_unknown: ['Получение КМ требует разбора', 'error'], ready: ['Ожидает нанесения и отчёта', 'warning'],
-  report_prepared: ['Подписать отчёт', 'warning'], report_sending: ['Отправка отчёта', 'warning'],
+  report_prepared: ['Ожидает подписанта', 'warning'], report_sending: ['Отправка отчёта', 'warning'],
   report_unknown: ['Результат отчёта неизвестен', 'error'], report_pending: ['Отчёт обрабатывается', 'neutral'],
   done: ['Успешно нанесено', ''], cancelled: ['Отменено', 'neutral'], prepared: ['Ожидает подписи', 'warning'],
   sending: ['Отправляется · повтор запрещён', 'warning'], unknown: ['Нужен разбор в ЛК', 'error'],
@@ -50,9 +50,6 @@ async function reload() {
   $('mode').textContent=state.mode==='demo'?'ДЕМО · без ЧЗ':'ЧЗ · рабочий режим';
   $('mode').className='badge '+(state.mode==='demo'?'warning':'');
   $('demoScan').hidden=state.mode!=='demo';
-  $('fileSigningHelp').hidden=!state.file_signing_enabled;
-  $('fileSigning').hidden=!state.file_signing_enabled;
-  if(!state.file_signing_enabled) { $('fileSigning').open=false; $('signature').value=''; $('signatureFile').value=''; }
   $('setupHint').hidden=state.mode==='demo'||state.organizations.length>0;
   $('activeTab').classList.toggle('selected',!history); $('historyTab').classList.toggle('selected',history);
   $('listTitle').textContent=history?'История разделений':'Ожидают завершения';
@@ -67,7 +64,7 @@ async function reload() {
     status.append(badge(op.state)); if(op.error) status.append(el('small',op.error));
     const row=el('div',undefined,'row');
     if(op.new_code) { const a=el('a','Скачать PDF','button secondary'); a.href='/api/operations/'+op.id+'/label.pdf'; row.append(a); }
-    if(op.state==='awaiting_signature') { const job=state.jobs.find(j=>j.target===op.id&&j.kind==='order'&&j.state==='prepared'); if(job) row.append(button('Подписать',()=>openSign(job.id),'primary')); }
+    if(op.state==='awaiting_signature') { const job=state.jobs.find(j=>j.target===op.id&&j.kind==='order'&&j.state==='prepared'); if(job) row.append(button('Статус подписи',()=>openSign(job.id),'primary')); }
     if(op.state==='order_pending') row.append(button('Получить КМ',async()=>{const result=await api('/api/operations/'+op.id+'/poll',{});await reload();notice(result.state==='ready'?'Новый КМ получен. Скачайте PDF, распечатайте и нанесите этикетку.':(result.error||'СУЗ ещё готовит КМ. Повторите проверку готовности позже.'),Boolean(result.error));}));
     actions.append(row); tr.append(choose,pn,qty,status,actions); $('operations').append(tr);
   }
@@ -79,7 +76,7 @@ async function reload() {
     const item=el('div',undefined,'job'), info=el('div'), row=el('div',undefined,'row');
     info.append(el('strong',kindName(job.kind)+' · '+orgName(job.inn)),el('p',job.remote_id||job.id),badge(job.state));
     if(job.error) info.append(el('p',job.error));
-    if(job.state==='prepared') row.append(button('Открыть и подписать',()=>openSign(job.id),'primary'));
+    if(job.state==='prepared') row.append(button('Статус подписи',()=>openSign(job.id),'primary'));
     if(job.kind==='report'&&job.state==='accepted') row.append(button('Проверить результат',async()=>{const value=await api('/api/reports/'+job.id+'/poll',{}); notice(value.state==='done'?'Нанесение подтверждено. Операции перенесены в историю.':(value.error||'Отчёт ещё обрабатывается'),Boolean(value.error)); await reload();}));
     if(job.kind==='order'&&['unknown','sending'].includes(job.state)) row.append(button('Указать ID из ЛК',async()=>{const id=prompt('ID заказа из ЛК СУЗ. Сверьте productionOrderId с ID операции: '+job.target); if(id){await api('/api/jobs/'+job.id+'/recover',{remote_id:id}); await reload();}}));
     item.append(info,row); $('jobs').append(item);
@@ -143,57 +140,16 @@ async function openSign(jobId) {
   let summary;
   if(currentJob.kind==='order') {const body=JSON.parse(currentJob.body); const op=state.operations.find(o=>o.id===currentJob.target);summary='Новый КМ: 1 шт.\nGTIN: '+body.products[0].gtin+'\nТовар внутри КМ: '+(op?.quantity||'')+' шт.\nPN: '+(op?.pn||'');}
   else if(currentJob.kind==='report') {const body=JSON.parse(currentJob.body);summary='Нанесение при разделении · DIVISIONMARK\nОпераций: '+body.sntins.length+'\nОрганизация: '+body.attributes.participantId;}
-  else summary='Вход в '+(currentJob.kind==='auth_oms'?'СУЗ':'ГИС МТ')+' по ЭЦП сотрудника.\nКлюч остаётся на этом ПК.';
-  $('signSummary').textContent=summary; $('signature').value=''; $('signatureFile').value=''; $('signError').hidden=true;
+  else summary='Вход в '+(currentJob.kind==='auth_oms'?'СУЗ':'ГИС МТ')+' по ЭЦП сотрудника.\nПодпись выполняется Windows-подписантом.';
+  $('signSummary').textContent=summary; $('signError').hidden=true;
   $('demoSignNotice').hidden=state.mode!=='demo'; $('liveSign').hidden=state.mode==='demo';
-  $('signingFile').href='/api/jobs/'+jobId+'/signing.json';
+
+  $('signAndSubmit').hidden=state.mode!=='demo';
   $('signAndSubmit').disabled=false;
   $('signAndSubmit').textContent='Подписать и отправить';$('cancelJob').hidden=false;
   if(!$('signDialog').open) $('signDialog').showModal();
 }
 $('closeSign').onclick=()=>{$('signDialog').close(); $('scan').focus();};
-$('signatureFile').onchange=async()=>{const f=$('signatureFile').files[0]; if(f){if(f.size>100000){$('signError').textContent='Файл слишком большой';$('signError').hidden=false;return;} $('signature').value=(await f.text()).trim();}};
-let cryptoReady;
-async function loadCrypto() {
-  if(cryptoReady) return cryptoReady;
-  cryptoReady=new Promise((resolve,reject)=>{
-    const script=document.createElement('script'); script.src='/static/vendor/cadesplugin_api.js';
-    const timer=setTimeout(()=>reject(new Error('Плагин подписи не ответил. Проверьте установку КриптоПро и расширения браузера.')),22000);
-    script.onerror=()=>{clearTimeout(timer);reject(new Error('Скрипт КриптоПро не установлен на сервере. Проверьте установку КриптоПро и расширения браузера.'));};
-    // cadesplugin is itself a Promise decorated with API methods. Resolving a
-    // Promise with it unwraps to undefined and loses CreateObjectAsync.
-    script.onload=async()=>{try{await window.cadesplugin;clearTimeout(timer);resolve();}catch{clearTimeout(timer);reject(new Error('Установите КриптоПро ЭЦП Browser plug-in и расширение браузера'));}};
-    document.head.append(script);
-  }).catch(e=>{cryptoReady=null;throw e;});
-  return cryptoReady;
-}
-$('loadCertificates').onclick=()=>action(async()=>{
-  try {
-    $('cryptoStatus').textContent='Подключение к КриптоПро…';
-    await loadCrypto();const cp=window.cadesplugin, store=await cp.CreateObjectAsync('CAdESCOM.Store');
-    await store.Open(2,'My',2);
-    try {
-      const certificates=await store.Certificates, count=await certificates.Count;
-      $('certificate').replaceChildren(el('option','Выберите сертификат')); $('certificate').options[0].value='';
-      for(let i=1;i<=count;i++) {const cert=await certificates.Item(i);if(!(await cert.HasPrivateKey()))continue;const end=new Date(await cert.ValidToDate);if(end<new Date())continue;const option=el('option',(await cert.SubjectName)+' · до '+end.toLocaleDateString('ru-RU'));option.value=await cert.Thumbprint;$('certificate').append(option);}
-      $('cryptoStatus').textContent='Выберите ЭЦП с полномочиями для указанной организации.';
-    } finally {await store.Close();}
-  } catch(e) {$('cryptoStatus').textContent=e.message;}
-});
-async function signWithPlugin(job) {
-  const thumb=$('certificate').value;
-  if(!thumb) throw new Error('Выберите сертификат сотрудника');
-  await loadCrypto();const cp=window.cadesplugin, store=await cp.CreateObjectAsync('CAdESCOM.Store'); await store.Open(2,'My',2);
-  try {
-    const all=await store.Certificates, found=await all.Find(0,thumb);
-    if(!(await found.Count)) throw new Error('Сертификат недоступен. Подключите ЭЦП к этому ПК');
-    const cert=await found.Item(1), signer=await cp.CreateObjectAsync('CAdESCOM.CPSigner');
-    await signer.propset_Certificate(cert); await signer.propset_CheckCertificate(true);
-    const signed=await cp.CreateObjectAsync('CAdESCOM.CadesSignedData');
-    await signed.propset_ContentEncoding(1); await signed.propset_Content(job.payload_base64);
-    return await signed.SignCades(signer,1,job.detached);
-  } finally {await store.Close();}
-}
 $('signAndSubmit').onclick=()=>action(async()=>{
   $('signAndSubmit').disabled=true; $('signError').hidden=true;
   try {
@@ -202,7 +158,7 @@ $('signAndSubmit').onclick=()=>action(async()=>{
       await reload();await openSign(next.id);return;
     }
     let signature='demo-signature';
-    if(state.mode!=='demo') signature=(state.file_signing_enabled&&$('signature').value.trim())||await signWithPlugin(currentJob);
+    if(state.mode!=='demo') throw new Error('Подпись выполняется Windows-подписантом');
     const job=await api('/api/jobs/'+currentJob.id+'/submit',{signature});
     currentJob=job;
     if(['rejected','unknown','sending'].includes(job.state)) {throw new Error(job.error||'Результат неизвестен. Проверьте список заданий; повторная отправка заблокирована.');}
@@ -221,3 +177,22 @@ $('signAndSubmit').onclick=()=>action(async()=>{
 $('cancelJob').onclick=()=>action(async()=>{await api('/api/jobs/'+currentJob.id+'/cancel',{});$('signDialog').close();await reload();});
 window.addEventListener('focus',()=>{if(!$('splitDialog').open&&!$('signDialog').open&&document.activeElement===document.body)$('scan').focus();});
 action(async()=>{await reload();$('scan').focus();});
+
+
+let statusPolling = false;
+setInterval(() => {
+  if (statusPolling || busy || $('splitDialog').open) return;
+  statusPolling = true;
+  action(async () => {
+    try {
+    await reload();
+    if ($('signDialog').open && currentJob) {
+      const latest = await api('/api/jobs/' + currentJob.id);
+      if (latest.state !== 'prepared') {
+        $('signDialog').close();
+        notice(latest.error || 'Подпись обработана. Состояние обновлено.', Boolean(latest.error));
+      }
+    }
+    } finally { statusPolling = false; }
+  });
+}, 3000);
