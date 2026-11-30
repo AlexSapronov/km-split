@@ -58,8 +58,7 @@ def main():
                 page.locator('#quantity').fill('30'); expect(page.locator('#remain')).to_contain_text('70')
                 page.locator('#createSplit').click(); expect(page.locator('#signDialog')).to_be_visible()
                 page.locator('#signAndSubmit').click(); expect(page.locator('#signDialog')).not_to_be_visible()
-                page.get_by_role('button',name='Получить КМ',exact=True).click()
-                expect(page.locator('#operations')).to_contain_text('Ожидает нанесения и отчёта')
+                expect(page.locator('#operations')).to_contain_text('Ожидает нанесения и отчёта',timeout=15000)
                 with page.expect_download() as download:
                     page.get_by_role('link',name='Скачать PDF',exact=True).click()
                 assert download.value.suggested_filename.endswith('-58x40.pdf')
@@ -67,10 +66,9 @@ def main():
                 page.once('dialog',lambda dialog:dialog.accept())
                 page.locator('#prepareReport').click(); expect(page.locator('#signTitle')).to_have_text('Отчёт о разделении')
                 page.locator('#signAndSubmit').click(); expect(page.locator('#signDialog')).not_to_be_visible()
-                page.get_by_role('button',name='Проверить результат',exact=True).click()
-                expect(page.locator('#operations tr')).to_have_count(0)
+                expect(page.locator('#operations tr')).to_have_count(0,timeout=15000)
                 page.locator('#historyTab').click(); expect(page.locator('#operations')).to_contain_text('Успешно нанесено')
-                page.reload(); expect(page.locator('#operations tr')).to_have_count(0)
+                page.reload(); expect(page.locator('#operations tr')).to_have_count(0,timeout=15000)
                 page.locator('#historyTab').click(); expect(page.locator('#operations')).to_contain_text('30 шт.')
                 page.locator('#activeTab').click(); page.locator('#demoScan').click()
                 expect(page.locator('#originalQuantity')).to_have_text('70')
@@ -102,3 +100,4 @@ def main():
 
 
 if __name__=='__main__': main()
+
