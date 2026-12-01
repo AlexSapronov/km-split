@@ -19,6 +19,7 @@ class Settings:
     signer_token: str = ''
     signer_thumbprint: str = ''
     internal_token: str = ''
+    warehouse_automation_enabled: bool = False
 
     @staticmethod
     def validate_organizations(orgs):
@@ -87,9 +88,11 @@ class Settings:
         return cls(data, mode, '', '', orgs, root, saved.get('file_signing_enabled') is True,
                    os.getenv('SPLIT_SIGNER_TOKEN', ''),
                    os.getenv('SPLIT_SIGNER_THUMBPRINT', '').replace(' ', '').upper(),
-                   os.getenv('SPLIT_INTERNAL_TOKEN', ''))
+                   os.getenv('SPLIT_INTERNAL_TOKEN', ''),
+                   os.getenv('SPLIT_WAREHOUSE_AUTOMATION_ENABLED', '0') == '1')
 
     @classmethod
     def load(cls):
         load_dotenv()
         return cls.from_root(os.getenv('SPLIT_DATA', 'data'), os.getenv('SPLIT_MODE', 'live'))
+

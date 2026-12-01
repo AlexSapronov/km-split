@@ -18,7 +18,7 @@ class InternalAutomationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings = Settings(Path(directory), 'demo', 'warehouse', 'password',
                 [dict(inn='7700000000',name='Демо',template_id=36)],
-                signer_token='signer',signer_thumbprint='A'*40,internal_token='internal')
+                signer_token='signer',signer_thumbprint='A'*40,internal_token='internal',warehouse_automation_enabled=True)
             app = create_app(settings)
             advanced = Event()
             original_poll = app.state.service.poll_order

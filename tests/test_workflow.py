@@ -355,6 +355,7 @@ def test_no_login_csrf_and_secrets(settings):
 
 def test_internal_automatic_split_reprints_both_codes_and_waits_for_divisionmark(settings):
     settings.internal_token = 'internal-test-token'
+    settings.warehouse_automation_enabled = True
     settings.signer_token = 'signer-test-token'
     settings.signer_thumbprint = 'A' * 40
     app = create_app(settings)
@@ -466,3 +467,4 @@ async def test_legacy_cached_pdfs_are_regenerated(svc):
         assert updated_pdf != old_pdf
         assert old_pdf.read_bytes() == b'legacy cached label ' + version.encode('ascii')
     assert svc.label(op['id']) == updated_pdf
+

@@ -28,7 +28,26 @@ class Service:
             raise ValueError('Задание не найдено')
         return job
 
+    def internal_operation(self, operation_id):
+        return self.store.one('SELECT 1 FROM auto_split_batches b,json_each(b.operation_ids) op WHERE op.value=?',
+                              (operation_id,)) is not None
+
+    def internal_job(self, job_id):
+        return self.store.one('''SELECT 1 FROM jobs j WHERE j.id=? AND (
+            j.target IN (SELECT value FROM auto_split_batches,json_each(operation_ids)) OR EXISTS(
+                SELECT 1 FROM report_items ri WHERE ri.job_id=j.id AND ri.operation_id IN (
+                    SELECT value FROM auto_split_batches,json_each(operation_ids))))''',(job_id,)) is not None
+
+    def require_local_job(self, job_id):
+        if not self.settings.warehouse_automation_enabled and self.internal_job(job_id):
+            raise ValueError('Складская операция перенесена в GIS; выполнение в KM Split запрещено')
+
     def _available(self, db, info):
+        if not self.settings.warehouse_automation_enabled and db.execute(
+                """SELECT 1 FROM operations o WHERE o.source=? AND o.state NOT IN ('done','cancelled')
+                   AND o.id IN (SELECT value FROM auto_split_batches,json_each(operation_ids)) LIMIT 1""",
+                (info['cis'],)).fetchone():
+            raise ValueError('Этот КМ зарезервирован складским разделением, перенесённым в GIS. Обратитесь к ответственному за маркировку.')
         source = db.execute('SELECT * FROM sources WHERE cis=?', (info['cis'],)).fetchone()
         if source is None:
             return info['quantity']
@@ -82,6 +101,8 @@ class Service:
         fingerprint = hashlib.sha256(canonical([code.full, quantity]).encode()).hexdigest()
         existing = self.store.one('SELECT id,fingerprint FROM operations WHERE request_id=?', (request_id,))
         if existing:
+            if not self.settings.warehouse_automation_enabled and self.internal_operation(existing['id']):
+                raise ValueError('Складская операция перенесена в GIS')
             if existing['fingerprint'] != fingerprint:
                 raise ValueError('Идентификатор запроса уже использован с другими данными')
             return self.operation(existing['id'])
@@ -135,6 +156,8 @@ class Service:
         if confirmed is not True or not ids or len(ids) != len(set(ids)) or len(ids) > 1000:
             raise ValueError('Выберите до 1000 разных операций и подтвердите нанесение этикеток')
         ops = [self.operation(i) for i in ids]
+        if not self.settings.warehouse_automation_enabled and any(self.internal_operation(i) for i in ids):
+            raise ValueError('Складское разделение продолжается только в GIS')
         if any(o['state'] != 'ready' for o in ops):
             raise ValueError('В отчёт можно включить только операции с готовой этикеткой')
         await self._validate_sources(ops)
@@ -168,6 +191,7 @@ class Service:
         return []
 
     async def submit(self, job_id, signature):
+        self.require_local_job(job_id)
         job = self.job(job_id)
         if job['state'] != 'prepared':
             # Idempotent UI retries never perform a second external POST.
@@ -232,6 +256,7 @@ class Service:
             self.store.event(db, job['id'], 'accepted', remote_id)
 
     async def recover(self, job_id, remote_id):
+        self.require_local_job(job_id)
         job = self.job(job_id)
         if job['state'] not in ('unknown', 'sending') or job['kind'] not in ('order', 'report'):
             raise ValueError('Восстановление доступно только при неизвестном результате отправки')
@@ -251,6 +276,8 @@ class Service:
 
     async def poll_order(self, op_id):
         op = self.operation(op_id)
+        if not self.settings.warehouse_automation_enabled and self.internal_operation(op_id):
+            return op
         if op['state'] != 'order_pending':
             return op
         result = await self.gateway.oms(op['inn'], '/api/v3/order/status', {'orderId': op['order_id'], 'gtin': op['gtin']})
@@ -283,6 +310,8 @@ class Service:
         return self.operation(op_id)
 
     def label(self, op_id):
+        if not self.settings.warehouse_automation_enabled and self.internal_operation(op_id):
+            raise ValueError('Складские этикетки доступны только в GIS')
         op = self.operation(op_id)
         if not op['new_code']:
             raise ValueError('Новый КМ ещё не получен')
@@ -303,6 +332,8 @@ class Service:
 
     async def poll_report(self, job_id):
         job = self.job(job_id)
+        if not self.settings.warehouse_automation_enabled and self.internal_job(job_id):
+            return self.job_view(job_id)
         if job['kind'] != 'report' or job['state'] != 'accepted':
             return self.job_view(job_id)
         result = await self.gateway.oms(job['inn'], '/api/v3/report/info', {'reportId': job['remote_id']})
@@ -334,6 +365,7 @@ class Service:
         return self.job_view(job_id)
 
     def cancel(self, job_id):
+        self.require_local_job(job_id)
         job = self.job(job_id)
         if job['state'] != 'prepared':
             raise ValueError('Отменить можно только ещё не отправленное задание')

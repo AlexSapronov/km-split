@@ -127,6 +127,8 @@ def create_app(settings=None, gateway_factory=Gateway):
         supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
         if not settings.internal_token or not hmac.compare_digest(supplied, settings.internal_token):
             raise HTTPException(403, 'Внутренний API не авторизован')
+        if not settings.warehouse_automation_enabled:
+            raise HTTPException(410, 'Складское разделение перенесено в GIS. KM Split работает самостоятельно.')
 
     def require_signer(request: Request):
         supplied = request.headers.get('Authorization', '').removeprefix('Bearer ')
@@ -223,7 +225,8 @@ def create_app(settings=None, gateway_factory=Gateway):
         while True:
             try:
                 async with write_lock:
-                    for batch in store.all("SELECT id FROM auto_split_batches WHERE state IN ('ordering','ready_to_rescan','reporting','introducing')"):
+                    batches = store.all("SELECT id FROM auto_split_batches WHERE state IN ('ordering','ready_to_rescan','reporting','introducing')") if settings.warehouse_automation_enabled else []
+                    for batch in batches:
                         try:
                             await refresh_batch(batch['id'])
                         except Exception:
@@ -304,9 +307,9 @@ def create_app(settings=None, gateway_factory=Gateway):
                 AND NOT EXISTS (SELECT 1 FROM signer_leases l WHERE l.job_id=j.id)
                 AND NOT EXISTS (
                     SELECT 1 FROM auto_split_batches b,json_each(b.operation_ids) internal_op
-                    WHERE b.state='failed' AND (internal_op.value=j.target OR EXISTS (
+                    WHERE (b.state='failed' OR ?) AND (internal_op.value=j.target OR EXISTS (
                         SELECT 1 FROM report_items ri WHERE ri.job_id=j.id AND ri.operation_id=internal_op.value)))
-                ORDER BY j.created LIMIT 1""").fetchone()
+                ORDER BY j.created LIMIT 1""", (not settings.warehouse_automation_enabled,)).fetchone()
             if row is None:
                 return Response(status_code=204)
             job = service.job_view(row['id'])
@@ -331,6 +334,7 @@ def create_app(settings=None, gateway_factory=Gateway):
             raise HTTPException(422, 'Неверный формат подписи')
         if not hmac.compare_digest(body.thumbprint.replace(' ', '').upper(), settings.signer_thumbprint):
             raise HTTPException(403, 'Другой сертификат')
+        service.require_local_job(body.id)
         with store.transaction() as db:
             lease = db.execute('SELECT * FROM signer_leases WHERE job_id=?', (body.id,)).fetchone()
             if not lease or lease['expires'] < time.time() or not hmac.compare_digest(lease['token'], body.lease):
@@ -462,9 +466,14 @@ def create_app(settings=None, gateway_factory=Gateway):
         operational_change = body.mode != settings.mode or organizations != current['organizations']
         if not operational_change and body.file_signing_enabled == settings.file_signing_enabled:
             return await configuration()
-        if operational_change and settings.mode == 'live' and service.store.one("SELECT id FROM operations WHERE state NOT IN ('done','cancelled') LIMIT 1"):
+        if operational_change and settings.mode == 'live' and service.store.one("""SELECT id FROM operations
+            WHERE state NOT IN ('done','cancelled') AND (? OR id NOT IN (
+                SELECT value FROM auto_split_batches,json_each(operation_ids))) LIMIT 1""",
+            (settings.warehouse_automation_enabled,)):
             raise ValueError('Есть незавершённые рабочие разделения. Завершите или разберите их перед сменой настроек')
-        if operational_change and settings.mode == 'live' and service.store.one("SELECT id FROM jobs WHERE state='sending' LIMIT 1"):
+        if operational_change and settings.mode == 'live' and any(
+                settings.warehouse_automation_enabled or not service.internal_job(job['id'])
+                for job in service.store.all("SELECT id FROM jobs WHERE state='sending'")):
             raise ValueError('Дождитесь завершения отправки в ЧЗ')
         root = settings.root or settings.data
         config = root / 'configuration.json'
