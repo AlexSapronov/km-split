@@ -83,3 +83,30 @@ def test_old_signer_lease_cannot_submit_warehouse_order_after_cutover(tmp_path):
 def test_installed_service_defaults_to_independent_mode(tmp_path,monkeypatch):
     monkeypatch.delenv('SPLIT_WAREHOUSE_AUTOMATION_ENABLED',raising=False)
     assert not Settings.from_root(tmp_path,'demo').warehouse_automation_enabled
+
+
+@pytest.mark.parametrize('manual_pending',[False,True])
+def test_frozen_warehouse_history_does_not_block_independent_settings(tmp_path,manual_pending):
+    from tests.test_setup import organization
+    from km_split.codes import parse
+    org=organization();settings=Settings(tmp_path,'live','','',[org])
+    app=create_app(settings);store=app.state.service.store
+    op_id=str(uuid4());job_id=str(uuid4());source=parse(CODE)
+    with store.transaction() as db:
+        db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?)',(source.cis,CODE,source.gtin,org['inn'],'PN',100))
+        db.execute('''INSERT INTO operations
+            (id,request_id,fingerprint,source,inn,quantity,pn,state,created,updated)
+            VALUES(?,?,?,?,?,?,?,'order_sending',?,?)''',
+            (op_id,str(uuid4()),'fp',source.cis,org['inn'],30,'PN',now(),now()))
+        db.execute("INSERT INTO jobs(id,kind,inn,target,body,state,created,updated) VALUES(?,'order',?,?,?,'sending',?,?)",
+                   (job_id,org['inn'],op_id,'{}',now(),now()))
+        if not manual_pending:
+            db.execute('''INSERT INTO auto_split_batches
+                (id,request_id,fingerprint,source_cis,source_code,parts,operation_ids,state,created,updated)
+                VALUES(?,?,?,?,?,?,?,'ordering',?,?)''',
+                (str(uuid4()),str(uuid4()),'fp',source.cis,CODE,'[30]',json.dumps([op_id]),now(),now()))
+    client=TestClient(app,headers={'X-Requested-With':'km-split'})
+    config=client.get('/api/settings').json()
+    response=client.post('/api/settings',json={'mode':'live','organizations':[{**org,'name':'Новое название'}],
+                                             'revision':config['revision']})
+    assert response.status_code==(409 if manual_pending else 200),response.text

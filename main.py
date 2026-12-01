@@ -466,9 +466,14 @@ def create_app(settings=None, gateway_factory=Gateway):
         operational_change = body.mode != settings.mode or organizations != current['organizations']
         if not operational_change and body.file_signing_enabled == settings.file_signing_enabled:
             return await configuration()
-        if operational_change and settings.mode == 'live' and service.store.one("SELECT id FROM operations WHERE state NOT IN ('done','cancelled') LIMIT 1"):
+        if operational_change and settings.mode == 'live' and service.store.one("""SELECT id FROM operations
+            WHERE state NOT IN ('done','cancelled') AND (? OR id NOT IN (
+                SELECT value FROM auto_split_batches,json_each(operation_ids))) LIMIT 1""",
+            (settings.warehouse_automation_enabled,)):
             raise ValueError('Есть незавершённые рабочие разделения. Завершите или разберите их перед сменой настроек')
-        if operational_change and settings.mode == 'live' and service.store.one("SELECT id FROM jobs WHERE state='sending' LIMIT 1"):
+        if operational_change and settings.mode == 'live' and any(
+                settings.warehouse_automation_enabled or not service.internal_job(job['id'])
+                for job in service.store.all("SELECT id FROM jobs WHERE state='sending'")):
             raise ValueError('Дождитесь завершения отправки в ЧЗ')
         root = settings.root or settings.data
         config = root / 'configuration.json'
