@@ -13,7 +13,7 @@ from tests.test_internal_automation import CODE
 def test_report_before_print_waits_for_registry_and_final_confirmation(tmp_path,parts):
     settings=Settings(Path(tmp_path),'demo','warehouse','password',
         [dict(inn='7700000000',name='Демо',template_id=36)],
-        signer_token='signer',signer_thumbprint='A'*40,internal_token='internal')
+        signer_token='signer',signer_thumbprint='A'*40,internal_token='internal',warehouse_automation_enabled=True)
     app=create_app(settings)
     gateway=app.state.service.gateway
     original_info=gateway.info
