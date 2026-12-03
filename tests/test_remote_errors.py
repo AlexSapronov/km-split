@@ -123,3 +123,37 @@ async def test_unknown_json_error_reports_shape_without_dumping_values():
     assert 'ключи: traceId, unexpected' in message
     assert 'do-not-leak-this' not in message
     assert 'value' not in message
+
+
+@pytest.mark.parametrize('errors', [
+    [{'errorCode': '7846', 'errorMessage': 'Отчёт отклонён'}],
+    {'code': '7846', 'message': 'Отчёт отклонён'},
+    ['7846: Отчёт отклонён'],
+    '7846: Отчёт отклонён',
+])
+def test_global_errors_are_extracted(errors):
+    detail = error_detail({'globalErrors': errors, 'success': False, 'token': 'DO-NOT-PRINT'})
+    assert '7846' in detail
+    assert 'Отчёт отклонён' in detail
+    assert 'DO-NOT-PRINT' not in detail
+
+
+def test_empty_global_errors_do_not_create_fake_diagnostics():
+    assert error_detail({'globalErrors': [None, False, '', {}], 'success': False}) == ''
+
+
+async def test_gateway_surfaces_global_errors_from_division_report():
+    code = '0104640638345218215DEMO000000000000000'
+    signature = 'signed-cms-material'
+    payload = {'globalErrors': [{'code': '7846', 'message': f'Отчёт отклонён: {code} {signature}'}],
+               'success': False, 'data': 'DO-NOT-PRINT'}
+    gateway = Gateway(None, None, httpx.MockTransport(
+        lambda request: httpx.Response(400, json=payload)))
+    with pytest.raises(RemoteError) as exc:
+        await gateway.request('POST', 'https://example.invalid/api/v3/utilisation',
+                              body=json.dumps({'utilisationType': 'DIVISIONMARK', 'sntins': [code]}).encode(),
+                              headers={'X-Signature': signature}, mutating=True)
+    message = str(exc.value)
+    assert 'HTTP 400' in message and '7846' in message and 'Отчёт отклонён' in message
+    assert code not in message and signature not in message and 'DO-NOT-PRINT' not in message
+    assert not exc.value.uncertain
