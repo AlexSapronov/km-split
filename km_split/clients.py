@@ -50,7 +50,7 @@ def error_detail(payload, sensitive=()):
                 collect(item, depth + 1, field_hint)
             return
         if not isinstance(value, dict):
-            if field_hint:
+            if field_hint and isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
                 add(f'{field_hint}: {value}')
             return
 
@@ -70,11 +70,14 @@ def error_detail(payload, sensitive=()):
             add(message)
 
         nested_keys = ('error', 'errors', 'fieldErrors', 'field_errors', 'details', 'violations',
-                       'validationErrors', 'validation_errors', 'causes')
+                       'validationErrors', 'validation_errors', 'causes', 'globalErrors', 'global_errors')
         field_map_keys = ('fieldErrors', 'field_errors', 'validationErrors', 'validation_errors', 'violations')
         for key in nested_keys:
             child = value.get(key)
-            if isinstance(child, dict) and key in field_map_keys:
+            if key in ('globalErrors', 'global_errors'):
+                # OMS utilisation validation may return error objects or plain messages.
+                collect(child, depth + 1, 'globalErrors')
+            elif isinstance(child, dict) and key in field_map_keys:
                 for name, item in list(child.items())[:10]:
                     collect(item, depth + 1, str(name))
             elif isinstance(child, (dict, list)):
