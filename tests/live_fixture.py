@@ -37,7 +37,10 @@ class LiveFixture:
             return httpx.Response(200,json={'token':'fixture-oms-token'})
         if path.endswith('/cises/info'):
             assert request.headers['Authorization']=='Bearer fixture-true-token'
-            assert json.loads(request.content)==[parse(SOURCE).cis]
+            requested = json.loads(request.content)
+            if requested == [parse(NEW).cis]:
+                return httpx.Response(200,json=[{'cisInfo':{'cis':parse(NEW).cis,'ownerInn':self.inn,'status':'EMITTED'}}])
+            assert requested == [parse(SOURCE).cis]
             return httpx.Response(200,json=[{'cisInfo':{'requestedCis':parse(SOURCE).cis,
                 'ownerInn':self.inn,'status':'INTRODUCED','quantityInPack':self.quantity}}])
         if path.endswith('/product/info'):
@@ -83,3 +86,4 @@ def create_fixture_app():
     import os
     from main import create_app
     return create_app(gateway_factory=LiveFixture(os.getenv('SPLIT_FIXTURE_AUTH_REJECTION')=='1').gateway)
+

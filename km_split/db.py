@@ -51,6 +51,14 @@ class Store:
             ''')
             if 'report_before_print' not in {r[1] for r in db.execute('PRAGMA table_info(auto_split_batches)')}:
                 db.execute('ALTER TABLE auto_split_batches ADD COLUMN report_before_print INTEGER NOT NULL DEFAULT 0')
+            for table in ('jobs', 'operations'):
+                columns = {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+                for name in ('remote_status', 'last_checked', 'check_error'):
+                    if name not in columns:
+                        db.execute(f'ALTER TABLE {table} ADD COLUMN {name} TEXT')
+            db.execute('''CREATE TABLE IF NOT EXISTS remote_checks (
+                id INTEGER PRIMARY KEY, entity TEXT NOT NULL, kind TEXT NOT NULL,
+                checked_at TEXT NOT NULL, payload TEXT NOT NULL)''')
         path.chmod(0o600)
 
     @contextmanager
@@ -86,4 +94,5 @@ class Store:
     @staticmethod
     def event(db, entity, action, detail=''):
         db.execute('INSERT INTO events(at,entity,action,detail) VALUES(?,?,?,?)', (now(), entity, action, detail))
+
 
