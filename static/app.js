@@ -62,6 +62,9 @@ async function reload() {
     pn.append(el('strong',op.pn),el('small',orgName(op.inn)),el('small',new Date(op.created).toLocaleString('ru-RU')));
     qty.append(el('strong',op.quantity+' шт.'));
     status.append(badge(op.state)); if(op.error) status.append(el('small',op.error));
+    if(op.remote_status) status.append(el('small','СУЗ: '+op.remote_status));
+    if(op.last_checked) status.append(el('small','Проверено: '+new Date(op.last_checked).toLocaleString('ru-RU')));
+    if(op.check_error) status.append(el('small','Ошибка проверки: '+op.check_error));
     const row=el('div',undefined,'row');
     if(op.new_code) { const a=el('a','Скачать PDF','button secondary'); a.href='/api/operations/'+op.id+'/label.pdf'; row.append(a); }
     if(op.state==='awaiting_signature') { const job=state.jobs.find(j=>j.target===op.id&&j.kind==='order'&&j.state==='prepared'); if(job) row.append(button('Статус подписи',()=>openSign(job.id),'primary')); }
@@ -76,6 +79,15 @@ async function reload() {
     const item=el('div',undefined,'job'), info=el('div'), row=el('div',undefined,'row');
     info.append(el('strong',kindName(job.kind)+' · '+orgName(job.inn)),el('p',job.remote_id||job.id),badge(job.state));
     if(job.error) info.append(el('p',job.error));
+    if(job.remote_status) info.append(el('small','СУЗ: '+job.remote_status));
+    if(job.last_checked) info.append(el('small','Проверено: '+new Date(job.last_checked).toLocaleString('ru-RU')));
+    if(job.check_error) info.append(el('p','Ошибка проверки: '+job.check_error));
+    if(job.receipt_available) { const a=el('a','Скачать квитанцию','button secondary'); a.href='/api/reports/'+job.id+'/receipt.json'; row.append(a); }
+    if(job.kind==='report'&&job.state==='rejected') row.append(button('Повторить с теми же КМ',async()=>{
+      if(!confirm('Подтверждаю нанесение этикеток. Подготовить новый отчёт с уже выпущенными КМ?')) return;
+      const jobs=await api('/api/reports/'+job.id+'/retry',{}); await reload(); if(jobs.length) await openSign(jobs[0].id);
+    }));
+    if(job.kind==='order'&&job.state==='rejected') row.append(button('Отменить и освободить резерв',async()=>{await api('/api/jobs/'+job.id+'/cancel',{});await reload();}));
     if(job.state==='prepared') row.append(button('Статус подписи',()=>openSign(job.id),'primary'));
     if(job.kind==='report'&&job.state==='accepted') row.append(button('Проверить результат',async()=>{const value=await api('/api/reports/'+job.id+'/poll',{}); notice(value.state==='done'?'Нанесение подтверждено. Операции перенесены в историю.':(value.error||'Отчёт ещё обрабатывается'),Boolean(value.error)); await reload();}));
     if(job.kind==='order'&&['unknown','sending'].includes(job.state)) row.append(button('Указать ID из ЛК',async()=>{const id=prompt('ID заказа из ЛК СУЗ. Сверьте productionOrderId с ID операции: '+job.target); if(id){await api('/api/jobs/'+job.id+'/recover',{remote_id:id}); await reload();}}));
@@ -196,3 +208,4 @@ setInterval(() => {
     } finally { statusPolling = false; }
   });
 }, 3000);
+

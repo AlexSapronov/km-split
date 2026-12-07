@@ -233,11 +233,7 @@ def create_app(settings=None, gateway_factory=Gateway):
                             logging.exception('Automatic split status update failed: %s', batch['id'])
                     internal = {op_id for batch in store.all('SELECT operation_ids FROM auto_split_batches')
                                 for op_id in json.loads(batch['operation_ids'])}
-                    for op in store.all("SELECT id FROM operations WHERE state='order_pending'"):
-                        if op['id'] not in internal:
-                            await service.poll_order(op['id'])
-                    for job in store.all("SELECT id FROM jobs WHERE kind='report' AND state='accepted'"):
-                        await service.poll_report(job['id'])
+                    await service.poll_pending(internal)
             except Exception:
                 logging.exception('Signer workflow update failed')
             await asyncio.sleep(3)
@@ -570,6 +566,10 @@ def create_app(settings=None, gateway_factory=Gateway):
     async def poll_report(job_id: UUID):
         return await service.poll_report(str(job_id))
 
+    @app.post('/api/reports/{job_id}/retry')
+    async def retry_report(job_id: UUID):
+        return await service.retry_report(str(job_id))
+
     @app.get('/api/reports/{job_id}/receipt.json')
     async def receipt(job_id: UUID):
         path = settings.data / 'receipts' / (str(job_id) + '.json')
@@ -579,4 +579,5 @@ def create_app(settings=None, gateway_factory=Gateway):
 
     app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
     return app
+
 
